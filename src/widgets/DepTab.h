@@ -127,6 +127,7 @@ private:
     QComboBox *m_animationResColumnCombo = nullptr;
     QStringList m_animationResVariables;
     QVector<QColor> m_gradientColors;
+    QString m_geometryDescription;
     int m_animationLayoutMode = 0;
     int m_animationGeometryShare = 42;
     int m_animationProfileShare = 50;

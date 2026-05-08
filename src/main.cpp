@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "core/DepParser.h"
+#include "core/GeometryModel.h"
 #include "core/ResParser.h"
 #include "core/SerpentCase.h"
 #include "core/UnifiedEvolution.h"
@@ -35,12 +36,23 @@ int runSelfTest(int argc, char *argv[])
         << ", materials=" << dep.materials.size()
         << ", params=" << dep.availableParams().join("|") << "\n";
 
+    QString geometryError;
+    serpent::GeometryConfig geometryConfig;
+    geometryConfig.icRadialSubzones = 1;
+    geometryConfig.divisions = serpent::parseGeometryDescription(serpent::g1G7GeometryDescription(), &geometryError);
+    if (geometryConfig.divisions.isEmpty()) {
+        out << "Geometry parse failed: " << geometryError << "\n";
+        return 3;
+    }
+    out << "Geometry ok: divisions=" << geometryConfig.divisions.size()
+        << ", axial edges=" << serpent::globalAxialEdges(geometryConfig).size() << "\n";
+
     QString resPath = QDir::current().absoluteFilePath("data/02.05_RUN_res.m");
     QTemporaryFile resFile;
     if (!QFileInfo::exists(resPath)) {
         if (!resFile.open()) {
             out << "Cannot create temporary RES file.\n";
-            return 3;
+            return 4;
         }
         QTextStream resOut(&resFile);
         resOut << "BURNUP(idx, [1: 2]) = [ 0.0 0.0 ];\n";
@@ -66,7 +78,7 @@ int runSelfTest(int argc, char *argv[])
     QTemporaryFile unifiedFile;
     if (!unifiedFile.open()) {
         out << "Cannot create temporary unified evolution file.\n";
-        return 4;
+        return 5;
     }
     const QString unifiedPath = unifiedFile.fileName();
     unifiedFile.close();

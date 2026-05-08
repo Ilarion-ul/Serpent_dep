@@ -88,7 +88,7 @@ QPair<QString, QString> splitMaterialVariable(const QString &variableName)
 MaterialKey parseMaterialKey(const QString &materialName)
 {
     static const QRegularExpression materialRe(
-        R"(^(Br|Ig)_fuel_(IC|OC)z(\d+)$)",
+        R"(^(.+)_fuel_(IC|OC)z(\d+)$)",
         QRegularExpression::CaseInsensitiveOption);
     const auto match = materialRe.match(materialName);
     if (!match.hasMatch()) {
@@ -96,8 +96,7 @@ MaterialKey parseMaterialKey(const QString &materialName)
     }
 
     MaterialKey key;
-    QString family = match.captured(1).toLower();
-    key.family = family.left(1).toUpper() + family.mid(1);
+    key.family = match.captured(1).trimmed();
     key.ring = match.captured(2).toUpper();
     key.axialIndex = match.captured(3).toInt();
     return key;

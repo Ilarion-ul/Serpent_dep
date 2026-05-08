@@ -34,6 +34,7 @@
 #include <QPainter>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QSlider>
 #include <QSpinBox>
@@ -60,6 +61,17 @@ QString defaultDepPath()
         return dataPath;
     }
     return QDir::current().absoluteFilePath("../Dep_viz/30.04_RUN_dep.m");
+}
+
+bool depUsesGSeriesGeometry(const DepFile &dep)
+{
+    static const QRegularExpression familyRe(R"(^G\d+$)", QRegularExpression::CaseInsensitiveOption);
+    for (const MaterialRecord &material : dep.materials) {
+        if (familyRe.match(material.key.family).hasMatch()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void addDoubleSpin(QFormLayout *form, const QString &label, QDoubleSpinBox *spin, double min, double max, double value)
@@ -278,9 +290,10 @@ void DepTab::buildUi()
     addDoubleSpin(geometryForm, "Ig start, cm", m_igStartSpin, 0.0, 10000.0, 405.6);
     addDoubleSpin(geometryForm, "Ig end, cm", m_igEndSpin, 0.0, 10000.0, 441.65);
     addIntSpin(geometryForm, "Ig subzones", m_igSubzonesSpin, 1, 9999, 8);
-    addIntSpin(geometryForm, "IC radial subzones", m_icRadialSpin, 1, 99, 3);
+    addIntSpin(geometryForm, "IC radial subzones", m_icRadialSpin, 1, 99, 1);
     addDoubleSpin(geometryForm, "IC radius, cm", m_icRadiusSpin, 1.0, 5000.0, 169.0);
     addDoubleSpin(geometryForm, "OC thickness, cm", m_ocThicknessSpin, 1.0, 5000.0, 80.0);
+    m_geometryDescription = legacyGeometryDescription(geometryConfig());
     geometryBox->hide();
 
     auto *selectionBox = new QGroupBox("Selection", controlHost);
@@ -691,6 +704,19 @@ void DepTab::editGeometrySettings()
     auto *icRadial = new QSpinBox(&dialog);
     auto *icRadius = new QDoubleSpinBox(&dialog);
     auto *ocThickness = new QDoubleSpinBox(&dialog);
+    auto *divisionText = new QTextEdit(&dialog);
+    divisionText->setAcceptRichText(false);
+    divisionText->setPlainText(m_geometryDescription.trimmed().isEmpty() ? legacyGeometryDescription(geometryConfig()) : m_geometryDescription);
+    divisionText->setMinimumHeight(210);
+    divisionText->setLineWrapMode(QTextEdit::NoWrap);
+    auto *presetRow = new QWidget(&dialog);
+    auto *presetLayout = new QHBoxLayout(presetRow);
+    presetLayout->setContentsMargins(0, 0, 0, 0);
+    auto *legacyPreset = new QPushButton("Br/Ig preset", presetRow);
+    auto *gPreset = new QPushButton("G1-G7 preset", presetRow);
+    presetLayout->addWidget(legacyPreset);
+    presetLayout->addWidget(gPreset);
+    presetLayout->addStretch(1);
 
     auto setupDouble = [](QDoubleSpinBox *spin, double min, double max, double value) {
         spin->setRange(min, max);
@@ -722,10 +748,38 @@ void DepTab::editGeometrySettings()
     layout->addRow("IC radial subzones", icRadial);
     layout->addRow("IC radius, cm", icRadius);
     layout->addRow("OC thickness, cm", ocThickness);
+    layout->addRow("Division presets", presetRow);
+    layout->addRow("Material divisions", divisionText);
+
+    connect(legacyPreset, &QPushButton::clicked, &dialog, [=] {
+        GeometryConfig config;
+        config.brStartCm = brStart->value();
+        config.brEndCm = brEnd->value();
+        config.brSubzones = brSubzones->value();
+        config.igStartCm = igStart->value();
+        config.igEndCm = igEnd->value();
+        config.igSubzones = igSubzones->value();
+        divisionText->setPlainText(legacyGeometryDescription(config));
+    });
+    connect(gPreset, &QPushButton::clicked, &dialog, [=] {
+        icRadial->setValue(1);
+        divisionText->setPlainText(g1G7GeometryDescription());
+    });
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     layout->addRow(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons->button(QDialogButtonBox::Ok), &QPushButton::clicked, &dialog, [&] {
+        const QString description = divisionText->toPlainText().trimmed();
+        QString parseError;
+        const QVector<MaterialDivision> divisions = parseGeometryDescription(description, &parseError);
+        if (!description.isEmpty() && divisions.isEmpty()) {
+            QMessageBox::warning(&dialog,
+                                 "Geometry Settings",
+                                 parseError.isEmpty() ? QString("No valid material divisions were found.") : parseError);
+            return;
+        }
+        dialog.accept();
+    });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (dialog.exec() != QDialog::Accepted) {
         return;
@@ -740,6 +794,7 @@ void DepTab::editGeometrySettings()
     m_icRadialSpin->setValue(icRadial->value());
     m_icRadiusSpin->setValue(icRadius->value());
     m_ocThicknessSpin->setValue(ocThickness->value());
+    m_geometryDescription = divisionText->toPlainText().trimmed();
     refreshViews();
 }
 
@@ -918,6 +973,11 @@ void DepTab::loadFiles()
     } catch (const std::exception &exc) {
         QMessageBox::critical(this, "Case load error", exc.what());
         return;
+    }
+
+    if (m_depA && depUsesGSeriesGeometry(*m_depA) && !m_geometryDescription.contains("G1_fuel", Qt::CaseInsensitive)) {
+        m_geometryDescription = g1G7GeometryDescription();
+        m_icRadialSpin->setValue(1);
     }
 
     refreshOptions();
@@ -1663,6 +1723,8 @@ GeometryConfig DepTab::geometryConfig() const
     config.icRadialSubzones = m_icRadialSpin->value();
     config.innerCoreRadiusCm = m_icRadiusSpin->value();
     config.outerCoreThicknessCm = m_ocThicknessSpin->value();
+    QString parseError;
+    config.divisions = parseGeometryDescription(m_geometryDescription, &parseError);
     return config;
 }
 

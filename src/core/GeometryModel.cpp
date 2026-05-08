@@ -1,5 +1,6 @@
 #include "GeometryModel.h"
 
+#include <QRegularExpression>
 #include <QSet>
 
 #include <algorithm>
@@ -9,44 +10,48 @@
 namespace serpent {
 namespace {
 
-struct AxialDivision
-{
-    QString family;
-    double startCm = 0.0;
-    double endCm = 0.0;
-    int subzones = 1;
+constexpr double edgeEpsilon = 1.0e-9;
 
-    double stepCm() const { return (endCm - startCm) / static_cast<double>(subzones); }
-    bool contains(double position) const { return position >= startCm && position <= endCm; }
-    int indexAt(double position) const
-    {
-        if (position <= startCm) {
-            return 1;
-        }
-        if (position >= endCm) {
-            return subzones;
-        }
-        return static_cast<int>(std::floor((position - startCm) / stepCm())) + 1;
-    }
-    QVector<double> boundaries() const
-    {
-        QVector<double> out;
-        out.reserve(subzones + 1);
-        for (int i = 0; i <= subzones; ++i) {
-            out.push_back(startCm + (endCm - startCm) * static_cast<double>(i) / static_cast<double>(subzones));
-        }
-        return out;
-    }
-};
-
-AxialDivision brDivision(const GeometryConfig &config)
+double normalizedStart(double a, double b)
 {
-    return {"Br", config.brStartCm, config.brEndCm, std::max(1, config.brSubzones)};
+    return std::min(a, b);
 }
 
-AxialDivision igDivision(const GeometryConfig &config)
+double normalizedEnd(double a, double b)
 {
-    return {"Ig", config.igStartCm, config.igEndCm, std::max(1, config.igSubzones)};
+    return std::max(a, b);
+}
+
+QString formatCm(double value)
+{
+    return QString::number(value, 'f', 6);
+}
+
+MaterialDivision makeDivision(const QString &family, const QString &ring, int subzones, double startCm, double endCm)
+{
+    MaterialDivision division;
+    division.family = family;
+    division.ring = ring.toUpper();
+    division.subzones = std::max(1, subzones);
+    division.startCm = normalizedStart(startCm, endCm);
+    division.endCm = normalizedEnd(startCm, endCm);
+    division.materialBase = QString("%1_fuel_%2").arg(division.family, division.ring);
+    return division;
+}
+
+QVector<MaterialDivision> legacyDivisions(const GeometryConfig &config)
+{
+    QVector<MaterialDivision> divisions;
+    for (const QString &ring : {"IC", "OC"}) {
+        divisions.push_back(makeDivision("Br", ring, config.brSubzones, config.brStartCm, config.brEndCm));
+        divisions.push_back(makeDivision("Ig", ring, config.igSubzones, config.igStartCm, config.igEndCm));
+    }
+    return divisions;
+}
+
+QVector<MaterialDivision> effectiveDivisions(const GeometryConfig &config)
+{
+    return config.divisions.isEmpty() ? legacyDivisions(config) : config.divisions;
 }
 
 QVector<double> uniqueSortedEdges(QVector<double> edges, double startCm, double endCm)
@@ -56,39 +61,198 @@ QVector<double> uniqueSortedEdges(QVector<double> edges, double startCm, double 
     }
     std::sort(edges.begin(), edges.end());
     edges.erase(std::unique(edges.begin(), edges.end(), [](double a, double b) {
-                    return std::abs(a - b) < 1.0e-9;
+                    return std::abs(a - b) < edgeEpsilon;
                 }),
                 edges.end());
 
     QVector<double> filtered;
     for (double edge : edges) {
-        if (edge >= startCm - 1.0e-9 && edge <= endCm + 1.0e-9) {
+        if (edge >= startCm - edgeEpsilon && edge <= endCm + edgeEpsilon) {
             filtered.push_back(edge);
         }
     }
     return filtered;
 }
 
-QPair<QString, int> sourceForPosition(double position, const GeometryConfig &config)
+const MaterialDivision *bestDivisionAt(const QVector<MaterialDivision> &divisions, double position, const QString &ring)
 {
-    const auto ig = igDivision(config);
-    if (ig.contains(position)) {
-        return {ig.family, ig.indexAt(position)};
+    const MaterialDivision *best = nullptr;
+    double bestSpan = std::numeric_limits<double>::infinity();
+    for (const MaterialDivision &division : divisions) {
+        if (!ring.isEmpty() && division.ring != ring) {
+            continue;
+        }
+        if (!division.contains(position)) {
+            continue;
+        }
+
+        const double span = std::abs(division.endCm - division.startCm);
+        if (!best || span < bestSpan - edgeEpsilon) {
+            best = &division;
+            bestSpan = span;
+        }
     }
-    const auto br = brDivision(config);
-    return {br.family, br.indexAt(position)};
+    return best;
 }
 
-int sourceMaterialIndex(const QString &family, int sourceAxialIndex, int radialLayer, const GeometryConfig &config)
+QStringList ringsForDivisions(const QVector<MaterialDivision> &divisions)
 {
-    if (radialLayer < 1) {
-        return sourceAxialIndex;
+    QStringList rings;
+    for (const MaterialDivision &division : divisions) {
+        if (!rings.contains(division.ring)) {
+            rings.push_back(division.ring);
+        }
     }
-    const int axialSubzones = family == "Ig" ? std::max(1, config.igSubzones) : std::max(1, config.brSubzones);
-    return (radialLayer - 1) * axialSubzones + sourceAxialIndex;
+    if (rings.isEmpty()) {
+        rings = {"IC", "OC"};
+    }
+    return rings;
+}
+
+int mappedMaterialIndex(const MaterialDivision &division,
+                        int sourceAxialIndex,
+                        int radialLayer,
+                        const QMap<int, QString> &availableForDivision)
+{
+    if (radialLayer > 1) {
+        const int radialIndex = (radialLayer - 1) * std::max(1, division.subzones) + sourceAxialIndex;
+        if (availableForDivision.contains(radialIndex)) {
+            return radialIndex;
+        }
+    }
+    return sourceAxialIndex;
+}
+
+bool parseDivisionLine(const QString &rawLine, MaterialDivision *division, QString *error)
+{
+    QString line = rawLine.trimmed();
+    const int hashComment = line.indexOf('#');
+    if (hashComment >= 0) {
+        line = line.left(hashComment).trimmed();
+    }
+    const int percentComment = line.indexOf('%');
+    if (percentComment >= 0) {
+        line = line.left(percentComment).trimmed();
+    }
+    if (line.isEmpty()) {
+        return true;
+    }
+
+    const QStringList tokens = line.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+    if (tokens.isEmpty()) {
+        return true;
+    }
+
+    QString materialBase;
+    QString subzoneToken;
+    QString startToken;
+    QString endToken;
+
+    if (tokens.first().compare("div", Qt::CaseInsensitive) == 0) {
+        if (tokens.size() < 8) {
+            if (error) {
+                *error = QString("Invalid geometry line: %1").arg(rawLine);
+            }
+            return false;
+        }
+        materialBase = tokens.value(1);
+        int subzIndex = -1;
+        for (int i = 0; i < tokens.size(); ++i) {
+            if (tokens[i].compare("subz", Qt::CaseInsensitive) == 0) {
+                subzIndex = i;
+                break;
+            }
+        }
+        if (subzIndex < 0 || subzIndex + 3 >= tokens.size()) {
+            if (error) {
+                *error = QString("Geometry line must contain 'subz N start end': %1").arg(rawLine);
+            }
+            return false;
+        }
+        subzoneToken = tokens.value(subzIndex + 1);
+        startToken = tokens.value(subzIndex + 2);
+        endToken = tokens.value(subzIndex + 3);
+    } else {
+        if (tokens.size() < 4) {
+            if (error) {
+                *error = QString("Invalid geometry line: %1").arg(rawLine);
+            }
+            return false;
+        }
+        materialBase = tokens.value(0);
+        subzoneToken = tokens.value(1);
+        startToken = tokens.value(2);
+        endToken = tokens.value(3);
+    }
+
+    static const QRegularExpression materialBaseRe(
+        R"(^(.+)_fuel_(IC|OC)$)",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto materialMatch = materialBaseRe.match(materialBase);
+    if (!materialMatch.hasMatch()) {
+        if (error) {
+            *error = QString("Material name must look like '<family>_fuel_IC' or '<family>_fuel_OC': %1").arg(materialBase);
+        }
+        return false;
+    }
+
+    bool subzonesOk = false;
+    bool startOk = false;
+    bool endOk = false;
+    const int subzones = subzoneToken.toInt(&subzonesOk);
+    const double startCm = startToken.toDouble(&startOk);
+    const double endCm = endToken.toDouble(&endOk);
+    if (!subzonesOk || subzones <= 0 || !startOk || !endOk || std::abs(endCm - startCm) < edgeEpsilon) {
+        if (error) {
+            *error = QString("Invalid subzone count or bounds in geometry line: %1").arg(rawLine);
+        }
+        return false;
+    }
+
+    if (division) {
+        *division = makeDivision(materialMatch.captured(1), materialMatch.captured(2), subzones, startCm, endCm);
+    }
+    return true;
 }
 
 } // namespace
+
+double MaterialDivision::stepCm() const
+{
+    return (endCm - startCm) / static_cast<double>(std::max(1, subzones));
+}
+
+bool MaterialDivision::contains(double position) const
+{
+    return position >= startCm - edgeEpsilon && position <= endCm + edgeEpsilon;
+}
+
+int MaterialDivision::indexAt(double position) const
+{
+    if (position <= startCm) {
+        return 1;
+    }
+    if (position >= endCm) {
+        return std::max(1, subzones);
+    }
+    return static_cast<int>(std::floor((position - startCm) / stepCm())) + 1;
+}
+
+QVector<double> MaterialDivision::boundaries() const
+{
+    QVector<double> out;
+    const int safeSubzones = std::max(1, subzones);
+    out.reserve(safeSubzones + 1);
+    for (int i = 0; i <= safeSubzones; ++i) {
+        out.push_back(startCm + (endCm - startCm) * static_cast<double>(i) / static_cast<double>(safeSubzones));
+    }
+    return out;
+}
+
+QString MaterialDivision::materialName(int axialIndex) const
+{
+    return QString("%1z%2").arg(materialBase).arg(axialIndex);
+}
 
 QStringList GeometryConfig::sectionOrder() const
 {
@@ -98,6 +262,76 @@ QStringList GeometryConfig::sectionOrder() const
     }
     sections.push_back("OC");
     return sections;
+}
+
+QString legacyGeometryDescription(const GeometryConfig &config)
+{
+    return QString("div Br_fuel_IC sep 0 subz %1 %2 %3\n"
+                   "div Br_fuel_OC sep 0 subz %1 %2 %3\n"
+                   "div Ig_fuel_IC sep 0 subz %4 %5 %6\n"
+                   "div Ig_fuel_OC sep 0 subz %4 %5 %6")
+        .arg(std::max(1, config.brSubzones))
+        .arg(formatCm(config.brStartCm))
+        .arg(formatCm(config.brEndCm))
+        .arg(std::max(1, config.igSubzones))
+        .arg(formatCm(config.igStartCm))
+        .arg(formatCm(config.igEndCm));
+}
+
+QString g1G7GeometryDescription()
+{
+    return QStringLiteral(
+        "div G1_fuel_IC sep 0 subz 38 151.740000 345.854286\n"
+        "div G1_fuel_OC sep 0 subz 38 151.740000 345.854286\n"
+        "div G2_fuel_IC sep 0 subz 3 345.854286 389.530000\n"
+        "div G2_fuel_OC sep 0 subz 3 345.854286 389.530000\n"
+        "div G3_fuel_IC sep 0 subz 8 389.530000 405.600000\n"
+        "div G3_fuel_OC sep 0 subz 8 389.530000 405.600000\n"
+        "div G4_fuel_IC sep 0 subz 7 405.600000 441.650000\n"
+        "div G4_fuel_OC sep 0 subz 7 405.600000 441.650000\n"
+        "div G5_fuel_IC sep 0 subz 8 441.650000 457.720000\n"
+        "div G5_fuel_OC sep 0 subz 8 441.650000 457.720000\n"
+        "div G6_fuel_IC sep 0 subz 3 457.720000 501.395714\n"
+        "div G6_fuel_OC sep 0 subz 3 457.720000 501.395714\n"
+        "div G7_fuel_IC sep 0 subz 38 501.395714 695.260000\n"
+        "div G7_fuel_OC sep 0 subz 38 501.395714 695.260000");
+}
+
+QVector<MaterialDivision> parseGeometryDescription(const QString &text, QString *error)
+{
+    QVector<MaterialDivision> divisions;
+    if (error) {
+        error->clear();
+    }
+
+    const QStringList lines = text.split(QRegularExpression("[\r\n]+"));
+    for (const QString &line : lines) {
+        MaterialDivision division;
+        QString lineError;
+        if (!parseDivisionLine(line, &division, &lineError)) {
+            if (error) {
+                *error = lineError;
+            }
+            return {};
+        }
+        if (!division.materialBase.isEmpty()) {
+            divisions.push_back(division);
+        }
+    }
+
+    std::sort(divisions.begin(), divisions.end(), [](const MaterialDivision &a, const MaterialDivision &b) {
+        if (std::abs(a.startCm - b.startCm) > edgeEpsilon) {
+            return a.startCm < b.startCm;
+        }
+        if (std::abs(a.endCm - b.endCm) > edgeEpsilon) {
+            return a.endCm < b.endCm;
+        }
+        if (a.family != b.family) {
+            return a.family < b.family;
+        }
+        return a.ring < b.ring;
+    });
+    return divisions;
 }
 
 double CubeData::value(int section, int axial, int time) const
@@ -119,37 +353,42 @@ void CubeData::setValue(int section, int axial, int time, double value)
 
 QVector<double> globalAxialEdges(const GeometryConfig &config)
 {
-    const auto br = brDivision(config);
-    const auto ig = igDivision(config);
-    const QVector<double> brEdges = br.boundaries();
-    const QVector<double> igEdges = ig.boundaries();
-
-    const double startCm = std::min(config.brStartCm, config.brEndCm);
-    const double endCm = std::max(config.brStartCm, config.brEndCm);
-    const double igStart = std::max(std::min(config.igStartCm, config.igEndCm), startCm);
-    const double igEnd = std::min(std::max(config.igStartCm, config.igEndCm), endCm);
-
-    if (igEnd <= igStart) {
-        return uniqueSortedEdges(brEdges, startCm, endCm);
+    const QVector<MaterialDivision> divisions = effectiveDivisions(config);
+    if (divisions.isEmpty()) {
+        return {};
     }
+
+    double startCm = std::numeric_limits<double>::infinity();
+    double endCm = -std::numeric_limits<double>::infinity();
+    QVector<double> coarseEdges;
+    for (const MaterialDivision &division : divisions) {
+        startCm = std::min(startCm, division.startCm);
+        endCm = std::max(endCm, division.endCm);
+        coarseEdges.push_back(division.startCm);
+        coarseEdges.push_back(division.endCm);
+    }
+    coarseEdges = uniqueSortedEdges(coarseEdges, startCm, endCm);
 
     QVector<double> edges;
     edges.push_back(startCm);
-    for (double edge : brEdges) {
-        if (edge > startCm && edge < igStart) {
-            edges.push_back(edge);
+    const QStringList rings = ringsForDivisions(divisions);
+    for (int i = 0; i + 1 < coarseEdges.size(); ++i) {
+        const double segmentStart = coarseEdges[i];
+        const double segmentEnd = coarseEdges[i + 1];
+        if (segmentEnd <= segmentStart + edgeEpsilon) {
+            continue;
         }
-    }
-    edges.push_back(igStart);
-    for (double edge : igEdges) {
-        if (edge > igStart && edge < igEnd) {
-            edges.push_back(edge);
-        }
-    }
-    edges.push_back(igEnd);
-    for (double edge : brEdges) {
-        if (edge > igEnd && edge < endCm) {
-            edges.push_back(edge);
+        const double center = 0.5 * (segmentStart + segmentEnd);
+        for (const QString &ring : rings) {
+            const MaterialDivision *division = bestDivisionAt(divisions, center, ring);
+            if (!division) {
+                continue;
+            }
+            for (double edge : division->boundaries()) {
+                if (edge >= segmentStart - edgeEpsilon && edge <= segmentEnd + edgeEpsilon) {
+                    edges.push_back(edge);
+                }
+            }
         }
     }
     edges.push_back(endCm);
@@ -159,20 +398,16 @@ QVector<double> globalAxialEdges(const GeometryConfig &config)
 QMap<QString, QVector<GeometrySlot>> buildGeometrySlots(const DepFile &depFile, const GeometryConfig &config)
 {
     QMap<QString, QMap<QString, QMap<int, QString>>> available;
-    for (const QString &ring : {"IC", "OC"}) {
-        available[ring]["Br"] = {};
-        available[ring]["Ig"] = {};
-    }
-
     for (const MaterialRecord &material : depFile.materials) {
-        const QString ring = material.key.ring;
+        const QString ring = material.key.ring.toUpper();
         const QString family = material.key.family;
-        if (!available.contains(ring) || !available[ring].contains(family)) {
+        if (ring.isEmpty() || family.isEmpty() || material.key.axialIndex <= 0) {
             continue;
         }
         available[ring][family][material.key.axialIndex] = material.key.label();
     }
 
+    const QVector<MaterialDivision> divisions = effectiveDivisions(config);
     const QVector<double> edges = globalAxialEdges(config);
     QMap<QString, QVector<GeometrySlot>> slotMap;
     for (const QString &section : config.sectionOrder()) {
@@ -184,17 +419,27 @@ QMap<QString, QVector<GeometrySlot>> buildGeometrySlots(const DepFile &depFile, 
             const double start = edges[i];
             const double end = edges[i + 1];
             const double center = 0.5 * (start + end);
-            const auto source = sourceForPosition(center, config);
-            const int materialIndex = sourceMaterialIndex(source.first, source.second, radialLayer, config);
-            const QString materialName = available.value(ring).value(source.first).value(materialIndex);
+            const MaterialDivision *division = bestDivisionAt(divisions, center, ring);
+
+            int sourceAxialIndex = 0;
+            int materialIndex = 0;
+            QString sourceFamily;
+            QString materialName;
+            if (division) {
+                sourceFamily = division->family;
+                sourceAxialIndex = division->indexAt(center);
+                const QMap<int, QString> availableForDivision = available.value(ring).value(division->family);
+                materialIndex = mappedMaterialIndex(*division, sourceAxialIndex, radialLayer, availableForDivision);
+                materialName = availableForDivision.value(materialIndex);
+            }
 
             sectionSlots.push_back({
                 section,
                 ring,
                 radialLayer,
                 i + 1,
-                source.first,
-                source.second,
+                sourceFamily,
+                sourceAxialIndex,
                 materialIndex,
                 materialName,
                 start,

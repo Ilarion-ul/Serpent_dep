@@ -8,6 +8,22 @@
 
 namespace serpent {
 
+struct MaterialDivision
+{
+    QString materialBase;
+    QString family;
+    QString ring;
+    int subzones = 1;
+    double startCm = 0.0;
+    double endCm = 0.0;
+
+    double stepCm() const;
+    bool contains(double position) const;
+    int indexAt(double position) const;
+    QVector<double> boundaries() const;
+    QString materialName(int axialIndex) const;
+};
+
 struct GeometryConfig
 {
     double brStartCm = 151.74;
@@ -16,9 +32,10 @@ struct GeometryConfig
     double igStartCm = 405.6;
     double igEndCm = 441.65;
     int igSubzones = 8;
-    int icRadialSubzones = 3;
+    int icRadialSubzones = 1;
     double innerCoreRadiusCm = 169.0;
     double outerCoreThicknessCm = 80.0;
+    QVector<MaterialDivision> divisions;
 
     QStringList sectionOrder() const;
 };
@@ -53,6 +70,9 @@ struct CubeData
     void setValue(int section, int axial, int time, double value);
 };
 
+QString legacyGeometryDescription(const GeometryConfig &config);
+QString g1G7GeometryDescription();
+QVector<MaterialDivision> parseGeometryDescription(const QString &text, QString *error = nullptr);
 QVector<double> globalAxialEdges(const GeometryConfig &config);
 QMap<QString, QVector<GeometrySlot>> buildGeometrySlots(const DepFile &depFile, const GeometryConfig &config);
 CubeData buildGeometryCube(const DepFile &depFile, const QString &parameter, int targetZai, const GeometryConfig &config);
