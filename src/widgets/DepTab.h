@@ -9,6 +9,8 @@
 #include <functional>
 #include <optional>
 
+class QPixmap;
+
 QT_BEGIN_NAMESPACE
 class QCheckBox;
 class QComboBox;
@@ -52,6 +54,7 @@ private:
     void exportAnimation();
     int renderAnimationFrames(const QString &dir, const QString &prefix);
     void applyAnimationLayout();
+    QPixmap grabAnimationExportFrame();
     void refreshOptions();
     void refreshViews();
     void refreshSummary();
@@ -113,6 +116,7 @@ private:
     HeatmapWidget *m_heatmap = nullptr;
     HeatmapWidget *m_animationHeatmap = nullptr;
     QWidget *m_animationView = nullptr;
+    QWidget *m_animationControls = nullptr;
     QSplitter *m_animationSplitter = nullptr;
     QSplitter *m_animationGraphsSplitter = nullptr;
     QChartView *m_profileChart = nullptr;
@@ -129,8 +133,9 @@ private:
     QVector<QColor> m_gradientColors;
     QString m_geometryDescription;
     int m_animationLayoutMode = 0;
-    int m_animationGeometryShare = 42;
-    int m_animationProfileShare = 50;
+    bool m_showAnimationGeometry = true;
+    bool m_showAnimationProfile = true;
+    bool m_showAnimationRes = true;
 
     std::optional<serpent::DepFile> m_depA;
     std::optional<serpent::DepFile> m_depB;

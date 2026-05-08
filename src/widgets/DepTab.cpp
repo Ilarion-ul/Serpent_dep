@@ -32,6 +32,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPixmap>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -56,6 +57,10 @@ namespace {
 
 QString defaultDepPath()
 {
+    const QString runExamplePath = QDir::current().absoluteFilePath("data/DEP/RUN_STEP25_CURRENT_BURN_dep.m");
+    if (QFileInfo::exists(runExamplePath)) {
+        return runExamplePath;
+    }
     const QString dataPath = QDir::current().absoluteFilePath("data/02.05_RUN_dep.m");
     if (QFileInfo::exists(dataPath)) {
         return dataPath;
@@ -391,16 +396,16 @@ void DepTab::buildUi()
     auto *animationViewLayout = new QVBoxLayout(m_animationView);
     animationViewLayout->setContentsMargins(4, 4, 4, 4);
 
-    auto *animationControls = new QWidget(m_animationView);
-    auto *animationControlsLayout = new QHBoxLayout(animationControls);
+    m_animationControls = new QWidget(m_animationView);
+    auto *animationControlsLayout = new QHBoxLayout(m_animationControls);
     animationControlsLayout->setContentsMargins(0, 0, 0, 0);
-    m_animationResXSearchEdit = new QLineEdit(animationControls);
+    m_animationResXSearchEdit = new QLineEdit(m_animationControls);
     m_animationResXSearchEdit->setPlaceholderText("Search RES X");
-    m_animationResXCombo = new QComboBox(animationControls);
-    m_animationResSearchEdit = new QLineEdit(animationControls);
+    m_animationResXCombo = new QComboBox(m_animationControls);
+    m_animationResSearchEdit = new QLineEdit(m_animationControls);
     m_animationResSearchEdit->setPlaceholderText("Search RES Y");
-    m_animationResYCombo = new QComboBox(animationControls);
-    m_animationResColumnCombo = new QComboBox(animationControls);
+    m_animationResYCombo = new QComboBox(m_animationControls);
+    m_animationResColumnCombo = new QComboBox(m_animationControls);
     animationControlsLayout->addWidget(new QLabel("RES X"));
     animationControlsLayout->addWidget(m_animationResXSearchEdit, 1);
     animationControlsLayout->addWidget(m_animationResXCombo, 1);
@@ -409,7 +414,7 @@ void DepTab::buildUi()
     animationControlsLayout->addWidget(m_animationResYCombo, 2);
     animationControlsLayout->addWidget(new QLabel("Column"));
     animationControlsLayout->addWidget(m_animationResColumnCombo, 1);
-    animationViewLayout->addWidget(animationControls);
+    animationViewLayout->addWidget(m_animationControls);
 
     m_animationSplitter = new QSplitter(Qt::Horizontal, m_animationView);
     m_animationHeatmap = new HeatmapWidget();
@@ -926,31 +931,36 @@ void DepTab::editAnimationLayoutSettings()
     layoutCombo->addItem("Geometry bottom, graphs side-by-side");
     layoutCombo->setCurrentIndex(std::clamp(m_animationLayoutMode, 0, layoutCombo->count() - 1));
 
-    auto *geometryShare = new QSpinBox(&dialog);
-    geometryShare->setRange(15, 85);
-    geometryShare->setSuffix(" %");
-    geometryShare->setValue(m_animationGeometryShare);
-
-    auto *profileShare = new QSpinBox(&dialog);
-    profileShare->setRange(15, 85);
-    profileShare->setSuffix(" %");
-    profileShare->setValue(m_animationProfileShare);
+    auto *showGeometry = new QCheckBox("Geometry", &dialog);
+    auto *showProfile = new QCheckBox("Axial profile graph", &dialog);
+    auto *showRes = new QCheckBox("RES graph", &dialog);
+    showGeometry->setChecked(m_showAnimationGeometry);
+    showProfile->setChecked(m_showAnimationProfile);
+    showRes->setChecked(m_showAnimationRes);
 
     layout->addRow("Layout", layoutCombo);
-    layout->addRow("Geometry area", geometryShare);
-    layout->addRow("Axial profile graph", profileShare);
+    layout->addRow("Show", showGeometry);
+    layout->addRow("", showProfile);
+    layout->addRow("", showRes);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     layout->addRow(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons->button(QDialogButtonBox::Ok), &QPushButton::clicked, &dialog, [&] {
+        if (!showGeometry->isChecked() && !showProfile->isChecked() && !showRes->isChecked()) {
+            QMessageBox::warning(&dialog, "Animation Layout", "Leave at least one animation window visible.");
+            return;
+        }
+        dialog.accept();
+    });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
 
     m_animationLayoutMode = layoutCombo->currentIndex();
-    m_animationGeometryShare = geometryShare->value();
-    m_animationProfileShare = profileShare->value();
+    m_showAnimationGeometry = showGeometry->isChecked();
+    m_showAnimationProfile = showProfile->isChecked();
+    m_showAnimationRes = showRes->isChecked();
     applyAnimationLayout();
 }
 
@@ -1101,6 +1111,21 @@ void DepTab::advanceAnimation()
     m_animationTimer->setInterval(m_animationIntervalSpin->value());
 }
 
+QPixmap DepTab::grabAnimationExportFrame()
+{
+    const bool controlsWereVisible = m_animationControls && m_animationControls->isVisible();
+    if (m_animationControls) {
+        m_animationControls->hide();
+    }
+    QCoreApplication::processEvents();
+    QPixmap frame = m_animationView->grab();
+    if (m_animationControls) {
+        m_animationControls->setVisible(controlsWereVisible);
+    }
+    QCoreApplication::processEvents();
+    return frame;
+}
+
 int DepTab::renderAnimationFrames(const QString &dir, const QString &prefix)
 {
     QDir outDir(dir);
@@ -1116,7 +1141,7 @@ int DepTab::renderAnimationFrames(const QString &dir, const QString &prefix)
         m_timeSlider->setValue(frame);
         QCoreApplication::processEvents();
         const QString path = outDir.absoluteFilePath(QString("%1_%2.png").arg(prefix).arg(written, 4, 10, QChar('0')));
-        if (!m_animationView->grab().save(path, "PNG")) {
+        if (!grabAnimationExportFrame().save(path, "PNG")) {
             written = -1;
             break;
         }
@@ -1181,7 +1206,7 @@ void DepTab::exportAnimation()
         if (QFileInfo(path).suffix().isEmpty()) {
             path += ".png";
         }
-        if (!m_animationView->grab().save(path, "PNG")) {
+        if (!grabAnimationExportFrame().save(path, "PNG")) {
             QMessageBox::critical(this, "Export animation", "Cannot save selected PNG file.");
             return;
         }
@@ -1278,6 +1303,8 @@ void DepTab::applyAnimationLayout()
     const int mode = std::clamp(m_animationLayoutMode, 0, 3);
     const bool geometryFirst = mode == 0 || mode == 2;
     const bool horizontalMain = mode == 0 || mode == 1;
+    const bool showGeometry = m_showAnimationGeometry;
+    const bool showGraphs = m_showAnimationProfile || m_showAnimationRes;
     m_animationSplitter->setOrientation(horizontalMain ? Qt::Horizontal : Qt::Vertical);
     m_animationGraphsSplitter->setOrientation(horizontalMain ? Qt::Vertical : Qt::Horizontal);
 
@@ -1291,10 +1318,24 @@ void DepTab::applyAnimationLayout()
         m_animationSplitter->insertWidget(1, m_animationHeatmap);
     }
 
-    const int geometry = std::clamp(m_animationGeometryShare, 15, 85);
-    const int profile = std::clamp(m_animationProfileShare, 15, 85);
-    m_animationSplitter->setSizes(geometryFirst ? QList<int>{geometry, 100 - geometry} : QList<int>{100 - geometry, geometry});
-    m_animationGraphsSplitter->setSizes({profile, 100 - profile});
+    m_animationHeatmap->setVisible(showGeometry);
+    m_animationGraphsSplitter->setVisible(showGraphs);
+    m_animationProfileChart->setVisible(m_showAnimationProfile);
+    m_animationResChart->setVisible(m_showAnimationRes);
+
+    if (showGeometry && showGraphs) {
+        m_animationSplitter->setSizes({1, 1});
+    } else if (geometryFirst) {
+        m_animationSplitter->setSizes(showGeometry ? QList<int>{1, 0} : QList<int>{0, 1});
+    } else {
+        m_animationSplitter->setSizes(showGeometry ? QList<int>{0, 1} : QList<int>{1, 0});
+    }
+
+    if (m_showAnimationProfile && m_showAnimationRes) {
+        m_animationGraphsSplitter->setSizes({1, 1});
+    } else {
+        m_animationGraphsSplitter->setSizes(m_showAnimationProfile ? QList<int>{1, 0} : QList<int>{0, 1});
+    }
 }
 
 void DepTab::refreshSnapshot()

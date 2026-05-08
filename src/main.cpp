@@ -21,7 +21,10 @@ int runSelfTest(int argc, char *argv[])
     QCoreApplication app(argc, argv);
     QTextStream out(stdout);
 
-    QString depPath = QDir::current().absoluteFilePath("data/02.05_RUN_dep.m");
+    QString depPath = QDir::current().absoluteFilePath("data/DEP/RUN_STEP25_CURRENT_BURN_dep.m");
+    if (!QFileInfo::exists(depPath)) {
+        depPath = QDir::current().absoluteFilePath("data/02.05_RUN_dep.m");
+    }
     if (!QFileInfo::exists(depPath)) {
         depPath = QDir::current().absoluteFilePath("../Dep_viz/30.04_RUN_dep.m");
     }
@@ -47,7 +50,10 @@ int runSelfTest(int argc, char *argv[])
     out << "Geometry ok: divisions=" << geometryConfig.divisions.size()
         << ", axial edges=" << serpent::globalAxialEdges(geometryConfig).size() << "\n";
 
-    QString resPath = QDir::current().absoluteFilePath("data/02.05_RUN_res.m");
+    QString resPath = QDir::current().absoluteFilePath("data/RES/RUN_STEP25_CURRENT_BURN_res.m");
+    if (!QFileInfo::exists(resPath)) {
+        resPath = QDir::current().absoluteFilePath("data/02.05_RUN_res.m");
+    }
     QTemporaryFile resFile;
     if (!QFileInfo::exists(resPath)) {
         if (!resFile.open()) {
