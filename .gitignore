@@ -1,0 +1,13 @@
+build/
+build-debug/
+build-rwd/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+*.user
+*.obj
+*.exe
+*.dll
+*.sue.json
+animation_frame_*.png
+dep_frame_*.png
