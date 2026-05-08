@@ -11,3 +11,4 @@ cmake_install.cmake
 *.sue.json
 animation_frame_*.png
 dep_frame_*.png
+data/DEP/RUN_dep.m
