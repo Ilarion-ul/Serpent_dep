@@ -41,6 +41,10 @@ namespace {
 
 QString defaultDepPath()
 {
+    const QString runPath = QDir::current().absoluteFilePath("data/DEP/RUN_STEP25_CURRENT_BURN_dep.m");
+    if (QFileInfo::exists(runPath)) {
+        return runPath;
+    }
     const QString dataPath = QDir::current().absoluteFilePath("data/02.05_RUN_dep.m");
     return QFileInfo::exists(dataPath) ? dataPath : QString();
 }
@@ -82,6 +86,12 @@ QStringList commonVariables(const ResData &a, const std::optional<SerpentCase> &
         return common;
     }
     return variables;
+}
+
+bool variableLooksLikeKeffOrKinf(const QString &variable)
+{
+    const QString upper = variable.toUpper();
+    return upper.contains("KEFF") || upper.contains("KINF");
 }
 
 } // namespace
@@ -469,6 +479,10 @@ void ResTab::plotSelected()
         addCase(*m_caseB, "Case B", QColor("#d62728"));
     }
 
+    const bool showCriticalLine = variableLooksLikeKeffOrKinf(yVar);
+    if (showCriticalLine) {
+        allY.push_back(1.0);
+    }
     const auto xRange = rangeOf(allX);
     auto yRange = rangeOf(allY);
     if (m_logYCheck->isChecked()) {
@@ -501,6 +515,18 @@ void ResTab::plotSelected()
         axisY = valueAxis;
     }
     chart->addAxis(axisY, Qt::AlignLeft);
+
+    if (showCriticalLine) {
+        auto *criticalLine = new QLineSeries();
+        criticalLine->setName("k = 1");
+        QPen pen(QColor("#5b6472"));
+        pen.setStyle(Qt::DashLine);
+        pen.setWidthF(1.2);
+        criticalLine->setPen(pen);
+        criticalLine->append(xRange.first, 1.0);
+        criticalLine->append(xRange.second, 1.0);
+        chart->addSeries(criticalLine);
+    }
 
     const double capWidth = std::max((xRange.second - xRange.first) * 0.006, 1.0e-12);
     for (const ErrorBar &bar : errorBars) {

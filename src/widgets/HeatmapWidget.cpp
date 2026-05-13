@@ -36,6 +36,12 @@ void HeatmapWidget::setGradientStops(const QVector<QPair<double, QColor>> &stops
     update();
 }
 
+void HeatmapWidget::setXTickIntervalCm(double intervalCm)
+{
+    m_xTickIntervalCm = intervalCm > 0.0 ? intervalCm : 0.0;
+    update();
+}
+
 QSize HeatmapWidget::minimumSizeHint() const
 {
     return {360, 120};
@@ -186,11 +192,31 @@ void HeatmapWidget::paintEvent(QPaintEvent *)
         painter.drawRect(plotRect);
 
         if (p == panelCount - 1) {
-            const int tickCount = std::min(panel.cols + 1, 8);
-            for (int i = 0; i < tickCount; ++i) {
-                const int edgeIndex = tickCount == 1 ? 0 : static_cast<int>(std::round(i * panel.cols / static_cast<double>(tickCount - 1)));
-                const double edgeValue = m_xEdges.value(edgeIndex, edgeIndex);
-                const double x = m_xEdges.size() == panel.cols + 1 ? xToPixel(edgeValue) : plotRect.left() + edgeIndex * plotRect.width() / static_cast<double>(panel.cols);
+            QVector<double> tickValues;
+            if (m_xTickIntervalCm > 0.0 && m_xEdges.size() >= 2) {
+                const double firstTick = std::ceil(xMin / m_xTickIntervalCm) * m_xTickIntervalCm;
+                for (double tick = firstTick; tick <= xMax + 1.0e-9; tick += m_xTickIntervalCm) {
+                    tickValues.push_back(tick);
+                    if (tickValues.size() > 200) {
+                        break;
+                    }
+                }
+                if (tickValues.isEmpty() || std::abs(tickValues.first() - xMin) > 1.0e-6) {
+                    tickValues.prepend(xMin);
+                }
+                if (std::abs(tickValues.last() - xMax) > 1.0e-6) {
+                    tickValues.push_back(xMax);
+                }
+            } else {
+                const int tickCount = std::min(panel.cols + 1, 8);
+                for (int i = 0; i < tickCount; ++i) {
+                    const int edgeIndex = tickCount == 1 ? 0 : static_cast<int>(std::round(i * panel.cols / static_cast<double>(tickCount - 1)));
+                    tickValues.push_back(m_xEdges.value(edgeIndex, edgeIndex));
+                }
+            }
+
+            for (double edgeValue : tickValues) {
+                const double x = m_xEdges.size() >= 2 ? xToPixel(edgeValue) : plotRect.left();
                 painter.drawLine(QPointF(x, plotRect.bottom()), QPointF(x, plotRect.bottom() + 5));
                 painter.drawText(QRectF(x - 28, plotRect.bottom() + 7, 56, 20), Qt::AlignCenter, QString::number(edgeValue, 'f', 0));
             }

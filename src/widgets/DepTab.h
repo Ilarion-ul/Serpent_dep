@@ -47,6 +47,7 @@ private:
     void editFileSettings();
     void editGeometrySettings();
     void editGradientSettings();
+    void editChartSettings();
     void editAnimationLayoutSettings();
     void loadFiles();
     void toggleAnimation();
@@ -71,6 +72,7 @@ private:
     QString animationResColumnLabel(const QString &variable, int index) const;
     int selectedAnimationResColumn() const;
     serpent::GeometryConfig geometryConfig() const;
+    std::optional<QPair<double, double>> profileYRange(const serpent::CubeData &cube, int timeIndex) const;
     int selectedZai() const;
     QString timeLabel(int index) const;
     static QPair<double, double> finiteRange(const QVector<double> &values, double fallbackMin = 0.0, double fallbackMax = 1.0);
@@ -132,6 +134,10 @@ private:
     QStringList m_animationResVariables;
     QVector<QColor> m_gradientColors;
     QString m_geometryDescription;
+    int m_profileYScaleMode = 0;
+    double m_profileYMin = 0.0;
+    double m_profileYMax = 1.0;
+    double m_axialTickIntervalCm = 0.0;
     int m_animationLayoutMode = 0;
     bool m_showAnimationGeometry = true;
     bool m_showAnimationProfile = true;

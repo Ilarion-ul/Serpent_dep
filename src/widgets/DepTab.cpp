@@ -28,6 +28,7 @@
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QImage>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -37,6 +38,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QSettings>
 #include <QSlider>
 #include <QSpinBox>
 #include <QSplitter>
@@ -109,7 +111,9 @@ QVector<double> allFinite(const QVector<double> &values)
 QChart *chartWithLineSeries(const QString &title,
                             const QString &xTitle,
                             const QString &yTitle,
-                            const QVector<QLineSeries *> &seriesList)
+                            const QVector<QLineSeries *> &seriesList,
+                            const std::optional<QPair<double, double>> &fixedYRange = std::nullopt,
+                            double xTickInterval = 0.0)
 {
     auto *chart = new QChart();
     chart->setTitle(title);
@@ -134,17 +138,26 @@ QChart *chartWithLineSeries(const QString &title,
         minX = 0.0;
         maxX = 1.0;
     }
+    if (fixedYRange) {
+        minY = fixedYRange->first;
+        maxY = fixedYRange->second;
+    }
     if (!std::isfinite(minY) || std::abs(maxY - minY) < 1.0e-20) {
         minY = 0.0;
         maxY = 1.0;
     }
 
-    const double yPad = (maxY - minY) * 0.06;
+    const double yPad = fixedYRange ? 0.0 : (maxY - minY) * 0.06;
     auto *axisX = new QValueAxis();
     auto *axisY = new QValueAxis();
     axisX->setTitleText(xTitle);
     axisY->setTitleText(yTitle);
     axisX->setRange(minX, maxX);
+    if (xTickInterval > 0.0) {
+        axisX->setTickType(QValueAxis::TicksDynamic);
+        axisX->setTickAnchor(std::ceil(minX / xTickInterval) * xTickInterval);
+        axisX->setTickInterval(xTickInterval);
+    }
     axisY->setRange(minY - yPad, maxY + yPad);
     chart->addAxis(axisX, Qt::AlignBottom);
     chart->addAxis(axisY, Qt::AlignLeft);
@@ -177,6 +190,43 @@ QPair<double, double> finiteRangeForChart(const QVector<double> &values, double 
         maxValue = minValue + 1.0;
     }
     return {minValue, maxValue};
+}
+
+using DivisionPreset = QPair<QString, QString>;
+
+QVector<DivisionPreset> loadSavedDivisionPresets()
+{
+    QSettings settings;
+    QVector<DivisionPreset> presets;
+    const int count = settings.beginReadArray("geometry/divisionPresets");
+    for (int i = 0; i < count; ++i) {
+        settings.setArrayIndex(i);
+        const QString name = settings.value("name").toString();
+        const QString description = settings.value("description").toString();
+        if (!name.trimmed().isEmpty() && !description.trimmed().isEmpty()) {
+            presets.push_back({name, description});
+        }
+    }
+    settings.endArray();
+    return presets;
+}
+
+void saveDivisionPresets(const QVector<DivisionPreset> &presets)
+{
+    QSettings settings;
+    settings.beginWriteArray("geometry/divisionPresets");
+    for (int i = 0; i < presets.size(); ++i) {
+        settings.setArrayIndex(i);
+        settings.setValue("name", presets[i].first);
+        settings.setValue("description", presets[i].second);
+    }
+    settings.endArray();
+}
+
+bool variableLooksLikeKeffOrKinf(const QString &variable)
+{
+    const QString upper = variable.toUpper();
+    return upper.contains("KEFF") || upper.contains("KINF");
 }
 
 } // namespace
@@ -267,15 +317,17 @@ void DepTab::buildUi()
     auto *fileSettingsButton = new QPushButton("Files...", settingsBox);
     auto *geometrySettingsButton = new QPushButton("Geometry...", settingsBox);
     auto *gradientSettingsButton = new QPushButton("Gradient...", settingsBox);
+    auto *chartSettingsButton = new QPushButton("Charts...", settingsBox);
     auto *animationLayoutButton = new QPushButton("Animation layout...", settingsBox);
     auto *exportAnimationButton = new QPushButton("Export animation...", settingsBox);
     auto *loadMainButton = new QPushButton("Load / Reload", settingsBox);
     settingsLayout->addWidget(fileSettingsButton, 0, 0);
     settingsLayout->addWidget(geometrySettingsButton, 0, 1);
     settingsLayout->addWidget(gradientSettingsButton, 1, 0);
-    settingsLayout->addWidget(animationLayoutButton, 1, 1);
-    settingsLayout->addWidget(exportAnimationButton, 2, 0);
-    settingsLayout->addWidget(loadMainButton, 2, 1);
+    settingsLayout->addWidget(chartSettingsButton, 1, 1);
+    settingsLayout->addWidget(animationLayoutButton, 2, 0);
+    settingsLayout->addWidget(exportAnimationButton, 2, 1);
+    settingsLayout->addWidget(loadMainButton, 3, 0, 1, 2);
     controlLayout->addWidget(settingsBox);
 
     auto *geometryBox = new QGroupBox("Geometry", controlHost);
@@ -480,6 +532,7 @@ void DepTab::buildUi()
     connect(fileSettingsButton, &QPushButton::clicked, this, &DepTab::editFileSettings);
     connect(geometrySettingsButton, &QPushButton::clicked, this, &DepTab::editGeometrySettings);
     connect(gradientSettingsButton, &QPushButton::clicked, this, &DepTab::editGradientSettings);
+    connect(chartSettingsButton, &QPushButton::clicked, this, &DepTab::editChartSettings);
     connect(animationLayoutButton, &QPushButton::clicked, this, &DepTab::editAnimationLayoutSettings);
     connect(exportAnimationButton, &QPushButton::clicked, this, &DepTab::exportAnimation);
     connect(m_playButton, &QPushButton::clicked, this, &DepTab::toggleAnimation);
@@ -722,6 +775,21 @@ void DepTab::editGeometrySettings()
     presetLayout->addWidget(legacyPreset);
     presetLayout->addWidget(gPreset);
     presetLayout->addStretch(1);
+    auto *savedPresetRow = new QWidget(&dialog);
+    auto *savedPresetLayout = new QHBoxLayout(savedPresetRow);
+    savedPresetLayout->setContentsMargins(0, 0, 0, 0);
+    auto *savedPresetCombo = new QComboBox(savedPresetRow);
+    auto *applySavedPreset = new QPushButton("Apply", savedPresetRow);
+    auto *savePreset = new QPushButton("Save current", savedPresetRow);
+    auto *deletePreset = new QPushButton("Delete", savedPresetRow);
+    QVector<DivisionPreset> savedPresets = loadSavedDivisionPresets();
+    for (const DivisionPreset &preset : savedPresets) {
+        savedPresetCombo->addItem(preset.first);
+    }
+    savedPresetLayout->addWidget(savedPresetCombo, 1);
+    savedPresetLayout->addWidget(applySavedPreset);
+    savedPresetLayout->addWidget(savePreset);
+    savedPresetLayout->addWidget(deletePreset);
 
     auto setupDouble = [](QDoubleSpinBox *spin, double min, double max, double value) {
         spin->setRange(min, max);
@@ -754,6 +822,7 @@ void DepTab::editGeometrySettings()
     layout->addRow("IC radius, cm", icRadius);
     layout->addRow("OC thickness, cm", ocThickness);
     layout->addRow("Division presets", presetRow);
+    layout->addRow("Saved presets", savedPresetRow);
     layout->addRow("Material divisions", divisionText);
 
     connect(legacyPreset, &QPushButton::clicked, &dialog, [=] {
@@ -769,6 +838,52 @@ void DepTab::editGeometrySettings()
     connect(gPreset, &QPushButton::clicked, &dialog, [=] {
         icRadial->setValue(1);
         divisionText->setPlainText(g1G7GeometryDescription());
+    });
+    connect(applySavedPreset, &QPushButton::clicked, &dialog, [&] {
+        const int index = savedPresetCombo->currentIndex();
+        if (index >= 0 && index < savedPresets.size()) {
+            divisionText->setPlainText(savedPresets[index].second);
+        }
+    });
+    connect(savePreset, &QPushButton::clicked, &dialog, [&] {
+        const QString description = divisionText->toPlainText().trimmed();
+        QString parseError;
+        if (parseGeometryDescription(description, &parseError).isEmpty()) {
+            QMessageBox::warning(&dialog,
+                                 "Geometry Settings",
+                                 parseError.isEmpty() ? QString("No valid material divisions were found.") : parseError);
+            return;
+        }
+        bool ok = false;
+        const QString name = QInputDialog::getText(&dialog, "Save Division Preset", "Preset name", QLineEdit::Normal, savedPresetCombo->currentText(), &ok).trimmed();
+        if (!ok || name.isEmpty()) {
+            return;
+        }
+        int existing = -1;
+        for (int i = 0; i < savedPresets.size(); ++i) {
+            if (savedPresets[i].first.compare(name, Qt::CaseInsensitive) == 0) {
+                existing = i;
+                break;
+            }
+        }
+        if (existing >= 0) {
+            savedPresets[existing].second = description;
+        } else {
+            savedPresets.push_back({name, description});
+            savedPresetCombo->addItem(name);
+            existing = savedPresetCombo->count() - 1;
+        }
+        savedPresetCombo->setCurrentIndex(existing);
+        saveDivisionPresets(savedPresets);
+    });
+    connect(deletePreset, &QPushButton::clicked, &dialog, [&] {
+        const int index = savedPresetCombo->currentIndex();
+        if (index < 0 || index >= savedPresets.size()) {
+            return;
+        }
+        savedPresets.removeAt(index);
+        savedPresetCombo->removeItem(index);
+        saveDivisionPresets(savedPresets);
     });
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
@@ -915,6 +1030,67 @@ void DepTab::editGradientSettings()
     m_gradientHighSpin->setValue(maxSpin->value());
     m_gradientColors = {lowColor, midColor, highColor};
     updateGradientButtonStyles();
+    refreshViews();
+}
+
+void DepTab::editChartSettings()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle("Chart Settings");
+    auto *layout = new QFormLayout(&dialog);
+
+    auto *scaleMode = new QComboBox(&dialog);
+    scaleMode->addItem("Current step auto scale");
+    scaleMode->addItem("All steps auto scale");
+    scaleMode->addItem("Fixed Y range");
+    scaleMode->setCurrentIndex(std::clamp(m_profileYScaleMode, 0, scaleMode->count() - 1));
+
+    auto *minSpin = new QDoubleSpinBox(&dialog);
+    auto *maxSpin = new QDoubleSpinBox(&dialog);
+    for (QDoubleSpinBox *spin : {minSpin, maxSpin}) {
+        spin->setRange(-1.0e30, 1.0e30);
+        spin->setDecimals(8);
+    }
+    minSpin->setValue(m_profileYMin);
+    maxSpin->setValue(m_profileYMax);
+    minSpin->setEnabled(scaleMode->currentIndex() == 2);
+    maxSpin->setEnabled(scaleMode->currentIndex() == 2);
+
+    auto *xTickSpin = new QDoubleSpinBox(&dialog);
+    xTickSpin->setRange(0.0, 10000.0);
+    xTickSpin->setDecimals(3);
+    xTickSpin->setSingleStep(10.0);
+    xTickSpin->setSpecialValueText("Auto");
+    xTickSpin->setValue(m_axialTickIntervalCm);
+
+    layout->addRow("Axial profile Y scale", scaleMode);
+    layout->addRow("Fixed Y min", minSpin);
+    layout->addRow("Fixed Y max", maxSpin);
+    layout->addRow("Axial tick step, cm", xTickSpin);
+
+    connect(scaleMode, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [=](int index) {
+        minSpin->setEnabled(index == 2);
+        maxSpin->setEnabled(index == 2);
+    });
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addRow(buttons);
+    connect(buttons->button(QDialogButtonBox::Ok), &QPushButton::clicked, &dialog, [&] {
+        if (scaleMode->currentIndex() == 2 && maxSpin->value() <= minSpin->value()) {
+            QMessageBox::warning(&dialog, "Chart Settings", "Fixed Y max must be greater than Fixed Y min.");
+            return;
+        }
+        dialog.accept();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    m_profileYScaleMode = scaleMode->currentIndex();
+    m_profileYMin = minSpin->value();
+    m_profileYMax = maxSpin->value();
+    m_axialTickIntervalCm = xTickSpin->value();
     refreshViews();
 }
 
@@ -1394,9 +1570,11 @@ void DepTab::refreshSnapshot()
 
     m_heatmap->setShowGrid(m_showGridCheck->isChecked());
     m_heatmap->setGradientStops(customStops);
+    m_heatmap->setXTickIntervalCm(m_axialTickIntervalCm);
     m_heatmap->setPanels(panels, globalAxialEdges(config), radialYEdges(config), radialRowLabels(config));
     m_animationHeatmap->setShowGrid(m_showGridCheck->isChecked());
     m_animationHeatmap->setGradientStops(customStops);
+    m_animationHeatmap->setXTickIntervalCm(m_axialTickIntervalCm);
     m_animationHeatmap->setPanels(panels, globalAxialEdges(config), radialYEdges(config), radialRowLabels(config));
 }
 
@@ -1407,6 +1585,7 @@ void DepTab::refreshProfiles()
     const int zai = selectedZai();
     const int timeIndex = m_timeSlider->value();
     const CubeData cube = buildGeometryCube(*m_depA, parameter, zai, config);
+    const std::optional<QPair<double, double>> yRange = profileYRange(cube, timeIndex);
 
     QVector<QLineSeries *> seriesList;
     for (int s = 0; s < cube.sectionCount; ++s) {
@@ -1420,7 +1599,12 @@ void DepTab::refreshProfiles()
         }
         seriesList.push_back(series);
     }
-    m_profileChart->setChart(chartWithLineSeries("Axial profiles: File A", "Axial position, cm", parameter, seriesList));
+    m_profileChart->setChart(chartWithLineSeries("Axial profiles: File A",
+                                                 "Axial position, cm",
+                                                 parameter,
+                                                 seriesList,
+                                                 yRange,
+                                                 m_axialTickIntervalCm));
 
     QVector<QLineSeries *> animationSeries;
     for (int s = 0; s < cube.sectionCount; ++s) {
@@ -1434,7 +1618,12 @@ void DepTab::refreshProfiles()
         }
         animationSeries.push_back(series);
     }
-    m_animationProfileChart->setChart(chartWithLineSeries(QString("Axial profiles at %1").arg(timeLabel(timeIndex)), "Axial position, cm", parameter, animationSeries));
+    m_animationProfileChart->setChart(chartWithLineSeries(QString("Axial profiles at %1").arg(timeLabel(timeIndex)),
+                                                          "Axial position, cm",
+                                                          parameter,
+                                                          animationSeries,
+                                                          yRange,
+                                                          m_axialTickIntervalCm));
 }
 
 void DepTab::refreshHistory()
@@ -1636,6 +1825,10 @@ void DepTab::refreshAnimationResChart()
     }
     chart->addSeries(highlight);
 
+    const bool showCriticalLine = variableLooksLikeKeffOrKinf(yVar);
+    if (showCriticalLine) {
+        cleanY.push_back(1.0);
+    }
     const auto xRange = finiteRangeForChart(cleanX);
     const auto yRange = finiteRangeForChart(cleanY);
     const double xPad = (xRange.second - xRange.first) * 0.03;
@@ -1649,6 +1842,18 @@ void DepTab::refreshAnimationResChart()
     axisY->setRange(yRange.first - yPad, yRange.second + yPad);
     chart->addAxis(axisX, Qt::AlignBottom);
     chart->addAxis(axisY, Qt::AlignLeft);
+
+    if (showCriticalLine) {
+        auto *criticalLine = new QLineSeries();
+        criticalLine->setName("k = 1");
+        QPen pen(QColor("#5b6472"));
+        pen.setStyle(Qt::DashLine);
+        pen.setWidthF(1.2);
+        criticalLine->setPen(pen);
+        criticalLine->append(xRange.first - xPad, 1.0);
+        criticalLine->append(xRange.second + xPad, 1.0);
+        chart->addSeries(criticalLine);
+    }
 
     const double capWidth = std::max((xRange.second - xRange.first) * 0.006, 1.0e-12);
     for (const ErrorBar &bar : errorBars) {
@@ -1767,6 +1972,46 @@ GeometryConfig DepTab::geometryConfig() const
     QString parseError;
     config.divisions = parseGeometryDescription(m_geometryDescription, &parseError);
     return config;
+}
+
+std::optional<QPair<double, double>> DepTab::profileYRange(const CubeData &cube, int timeIndex) const
+{
+    if (m_profileYScaleMode == 0) {
+        return std::nullopt;
+    }
+    if (m_profileYScaleMode == 2) {
+        if (m_profileYMax > m_profileYMin) {
+            return QPair<double, double>{m_profileYMin, m_profileYMax};
+        }
+        return QPair<double, double>{m_profileYMin, m_profileYMin + 1.0};
+    }
+
+    QVector<double> values;
+    if (m_profileYScaleMode == 1) {
+        values.reserve(cube.values.size());
+        for (double value : cube.values) {
+            if (std::isfinite(value)) {
+                values.push_back(value);
+            }
+        }
+    } else {
+        const int safeTime = std::clamp(timeIndex, 0, std::max(0, cube.timeCount - 1));
+        for (int s = 0; s < cube.sectionCount; ++s) {
+            for (int a = 0; a < cube.axialCount; ++a) {
+                const double value = cube.value(s, a, safeTime);
+                if (std::isfinite(value)) {
+                    values.push_back(value);
+                }
+            }
+        }
+    }
+
+    if (values.isEmpty()) {
+        return std::nullopt;
+    }
+    auto range = finiteRange(values);
+    const double pad = (range.second - range.first) * 0.06;
+    return QPair<double, double>{range.first - pad, range.second + pad};
 }
 
 int DepTab::selectedZai() const
